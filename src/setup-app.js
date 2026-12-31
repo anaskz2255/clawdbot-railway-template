@@ -46,7 +46,7 @@
       advancedToggle.style.display = 'block';
       advancedToggle.style.marginTop = '0.5rem';
       advancedToggle.innerHTML = '<input type="checkbox" id="showAdvancedAuth" /> Show interactive OAuth options (advanced)';
-      authGroupEl.parentNode.insertBefore(advancedToggle, authChoiceEl.parentNode);
+      authChoiceEl.parentNode.insertBefore(advancedToggle, authChoiceEl.previousElementSibling);
     }
 
     for (var i = 0; i < groups.length; i++) {
@@ -81,6 +81,9 @@
 
       // Prefer selecting a non-interactive option by default.
       if (firstNonInteractive) authChoiceEl.value = firstNonInteractive;
+
+      var customEl = document.getElementById('customProviderFields');
+      if (customEl) customEl.style.display = authGroupEl.value === 'custom' ? 'block' : 'none';
     }
 
     authGroupEl.onchange = rerenderChoices;
@@ -149,7 +152,6 @@
       customProviderId: document.getElementById('customProviderId').value,
       customProviderBaseUrl: document.getElementById('customProviderBaseUrl').value,
       customProviderApi: document.getElementById('customProviderApi').value,
-      customProviderApiKeyEnv: document.getElementById('customProviderApiKeyEnv').value,
       customProviderModelId: document.getElementById('customProviderModelId').value
     };
 

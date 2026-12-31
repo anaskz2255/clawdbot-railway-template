@@ -426,6 +426,25 @@ app.get("/setup", requireSetupAuth, (_req, res) => {
     <label>Key / Token (if required)</label>
     <input id="authSecret" type="password" placeholder="Paste API key / token if applicable" />
 
+    <div id="customProviderFields" style="display:none">
+      <label>Base URL (usually ends in /v1)</label>
+      <input id="customProviderBaseUrl" placeholder="https://api.example.com/v1" />
+
+      <label>Model id (exactly as your API names it)</label>
+      <input id="customProviderModelId" placeholder="llama-3.3-70b" />
+
+      <label>API type</label>
+      <select id="customProviderApi">
+        <option value="openai-completions">OpenAI chat completions (most APIs)</option>
+        <option value="openai-responses">OpenAI responses</option>
+        <option value="anthropic-messages">Anthropic messages</option>
+      </select>
+
+      <label>Provider name (optional)</label>
+      <input id="customProviderId" placeholder="custom" />
+      <div class="muted" style="margin-top: 0.25rem">Code execution and other tools need a model that supports tool calling.</div>
+    </div>
+
     <label>Wizard flow</label>
     <select id="flow">
       <option value="quickstart">quickstart</option>
@@ -456,29 +475,6 @@ app.get("/setup", requireSetupAuth, (_req, res) => {
 
     <label>Slack app token (optional)</label>
     <input id="slackAppToken" type="password" placeholder="xapp-..." />
-  </div>
-
-  <div class="card">
-    <h2>2b) Advanced: Custom OpenAI-compatible provider (optional)</h2>
-    <p class="muted">Use this to configure an OpenAI-compatible API that requires a custom base URL (e.g. Ollama, vLLM, LM Studio, hosted proxies). You usually set the API key as a Railway variable and reference it here.</p>
-
-    <label>Provider id (e.g. ollama, deepseek, myproxy)</label>
-    <input id="customProviderId" placeholder="ollama" />
-
-    <label>Base URL (must include /v1, e.g. http://host:11434/v1)</label>
-    <input id="customProviderBaseUrl" placeholder="http://127.0.0.1:11434/v1" />
-
-    <label>API (openai-completions or openai-responses)</label>
-    <select id="customProviderApi">
-      <option value="openai-completions">openai-completions</option>
-      <option value="openai-responses">openai-responses</option>
-    </select>
-
-    <label>API key env var name (optional, e.g. OLLAMA_API_KEY). Leave blank for no key.</label>
-    <input id="customProviderApiKeyEnv" placeholder="OLLAMA_API_KEY" />
-
-    <label>Optional model id to register (e.g. llama3.1:8b)</label>
-    <input id="customProviderModelId" placeholder="" />
   </div>
 
   <div class="card">
@@ -554,6 +550,9 @@ app.get("/setup/api/status", requireSetupAuth, async (_req, res) => {
     ]},
     { value: "opencode-zen", label: "OpenCode Zen", hint: "API key", options: [
       { value: "opencode-zen", label: "OpenCode Zen (multi-model proxy)" }
+    ]},
+    { value: "custom", label: "Custom API", hint: "your own base URL + key", options: [
+      { value: "custom-provider", label: "OpenAI or Anthropic compatible API" }
     ]}
   ];
 
@@ -589,7 +588,10 @@ function buildOnboardArgs(payload) {
     payload.flow || "quickstart",
   ];
 
-  if (payload.authChoice) {
+  if (payload.authChoice === "custom-provider") {
+    // Onboard without a built-in provider; the custom one is written to config afterwards.
+    args.push("--auth-choice", "skip");
+  } else if (payload.authChoice) {
     args.push("--auth-choice", payload.authChoice);
 
     // Map secret to correct flag for common choices.
@@ -632,6 +634,34 @@ function buildOnboardArgs(payload) {
   return args;
 }
 
+// Validated before onboarding, so a typo doesn't leave a half-configured install.
+function parseCustomProvider(payload) {
+  const id = (payload.customProviderId || "").trim() || "custom";
+  const baseUrl = (payload.customProviderBaseUrl || "").trim();
+  const modelId = (payload.customProviderModelId || "").trim();
+  const api = (payload.customProviderApi || "openai-completions").trim();
+  const apiKey = (payload.authSecret || "").trim();
+
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("Provider name may only use letters, numbers, _ and -");
+  if (!/^https?:\/\//.test(baseUrl)) throw new Error("Base URL must start with http:// or https://");
+  if (!modelId) throw new Error("Model id is required");
+  if (!["openai-completions", "openai-responses", "anthropic-messages"].includes(api)) {
+    throw new Error("Unknown API type");
+  }
+
+  return {
+    id,
+    modelId,
+    config: {
+      baseUrl,
+      api,
+      // Servers without auth still need a non-empty value.
+      apiKey: apiKey || "none",
+      models: [{ id: modelId, name: modelId }],
+    },
+  };
+}
+
 function runCmd(cmd, args, opts = {}) {
   return new Promise((resolve) => {
     const proc = childProcess.spawn(cmd, args, {
@@ -669,7 +699,9 @@ app.post("/setup/api/run", requireSetupAuth, async (req, res) => {
     const payload = req.body || {};
 
     let onboardArgs;
+    let custom;
     try {
+      if (payload.authChoice === "custom-provider") custom = parseCustomProvider(payload);
       onboardArgs = buildOnboardArgs(payload);
     } catch (err) {
       return res.status(400).json({ ok: false, output: `Setup input error: ${String(err)}` });
@@ -679,7 +711,7 @@ app.post("/setup/api/run", requireSetupAuth, async (req, res) => {
 
   let extra = "";
 
-  const ok = onboard.code === 0 && isConfigured();
+  let ok = onboard.code === 0 && isConfigured();
 
   // Optional setup (only after successful onboarding).
   if (ok) {
@@ -693,38 +725,21 @@ app.post("/setup/api/run", requireSetupAuth, async (req, res) => {
     await runCmd(OPENCLAW_NODE, clawArgs(["config", "set", "gateway.bind", "loopback"]));
     await runCmd(OPENCLAW_NODE, clawArgs(["config", "set", "gateway.port", String(INTERNAL_GATEWAY_PORT)]));
 
-    // Optional: configure a custom OpenAI-compatible provider (base URL) for advanced users.
-    if (payload.customProviderId?.trim() && payload.customProviderBaseUrl?.trim()) {
-      const providerId = payload.customProviderId.trim();
-      const baseUrl = payload.customProviderBaseUrl.trim();
-      const api = (payload.customProviderApi || "openai-completions").trim();
-      const apiKeyEnv = (payload.customProviderApiKeyEnv || "").trim();
-      const modelId = (payload.customProviderModelId || "").trim();
-
-      if (!/^[A-Za-z0-9_-]+$/.test(providerId)) {
-        extra += `\n[custom provider] skipped: invalid provider id (use letters/numbers/_/-)`;
-      } else if (!/^https?:\/\//.test(baseUrl)) {
-        extra += `\n[custom provider] skipped: baseUrl must start with http(s)://`;
-      } else if (api !== "openai-completions" && api !== "openai-responses") {
-        extra += `\n[custom provider] skipped: api must be openai-completions or openai-responses`;
-      } else if (apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)) {
-        extra += `\n[custom provider] skipped: invalid api key env var name`;
-      } else {
-        const providerCfg = {
-          baseUrl,
-          api,
-          apiKey: apiKeyEnv ? "${" + apiKeyEnv + "}" : undefined,
-          models: modelId ? [{ id: modelId, name: modelId }] : undefined,
-        };
-
-        // Ensure we merge in this provider rather than replacing other providers.
-        await runCmd(OPENCLAW_NODE, clawArgs(["config", "set", "models.mode", "merge"]));
-        const set = await runCmd(
-          OPENCLAW_NODE,
-          clawArgs(["config", "set", "--json", `models.providers.${providerId}`, JSON.stringify(providerCfg)]),
-        );
-        extra += `\n[custom provider] exit=${set.code} (output ${set.output.length} chars)\n${set.output || "(no output)"}`;
+    if (custom) {
+      const steps = [
+        ["config", "set", "models.mode", "merge"],
+        ["config", "set", "--json", `models.providers.${custom.id}`, JSON.stringify(custom.config)],
+        ["config", "set", "agents.defaults.model.primary", `${custom.id}/${custom.modelId}`],
+      ];
+      for (const step of steps) {
+        const set = await runCmd(OPENCLAW_NODE, clawArgs(step));
+        if (set.code !== 0) {
+          ok = false;
+          extra += `\n[custom provider] failed, use Reset setup and try again:\n${set.output}`;
+          break;
+        }
       }
+      if (ok) extra += `\n[custom provider] default model: ${custom.id}/${custom.modelId}\n`;
     }
 
     const channelsHelp = await runCmd(OPENCLAW_NODE, clawArgs(["channels", "add", "--help"]));
