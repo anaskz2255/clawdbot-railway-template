@@ -48,6 +48,10 @@ Then:
 - Complete setup
 - Visit `https://<your-app>.up.railway.app/` and `/openclaw`
 
+## Custom API providers
+
+In `/setup`, pick **Custom API** as the provider group, then enter the base URL, model id and API key. It becomes the default model. The model must support tool calling for code execution and other tools.
+
 ## Getting chat tokens (so you don’t have to scramble)
 
 ### Telegram bot token
